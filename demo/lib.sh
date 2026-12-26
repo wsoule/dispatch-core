@@ -54,7 +54,7 @@ wait_for() {
 make_repo() {
   local dir=$1
   rm -rf "$dir" "$dir.origin.git"
-  git init -q --bare "$dir.origin.git"
+  git init -q --bare -b main "$dir.origin.git"
   git init -q -b main "$dir"
   mkdir -p "$dir/src" "$dir/tests"
   cat >"$dir/README.md" <<'EOF'
@@ -139,10 +139,10 @@ start_run() {
   local home=$1 project=$2 task=$3 script=$4
   if [ "${DISPATCH_DEMO_REAL:-}" = 1 ]; then
     as_core "$home" run start "$task" --project "$project" --agent claude \
-      --model claude-haiku-5-5 --mode '"acceptEdits"' --max-usd 0.25 | json_get "d['id']"
+      --model claude-haiku-5-5 --mode acceptEdits --max-usd 0.25 | json_get "d['id']"
   else
     as_core "$home" run start "$task" --project "$project" --agent claude \
-      --program "$FAKE" --mode '"bypassPermissions"' \
+      --program "$FAKE" --mode bypassPermissions \
       --env "{\"DISPATCH_FAKE_SCRIPT\":\"$script\"}" | json_get "d['id']"
   fi
 }
