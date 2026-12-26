@@ -10,9 +10,11 @@ use kernel::rpc::RpcError;
 use serde_json::json;
 
 use crate::forge::{Forge, OpenPull};
+use crate::merge::NotMerged;
 use crate::model::{Phase, Pull, Run, RunState, Step};
 use crate::pipeline::Ctx;
 use crate::pull::{self, BodyInput};
+use crate::verify::Outcome;
 
 /// What `ready` says when there is no GitHub to open a pull request on.
 pub(crate) fn no_github(local: bool) -> &'static str {
@@ -225,7 +227,11 @@ pub(crate) fn merge_local(cx: &Ctx<'_>, run: &Run) -> Result<(), RpcError> {
     // The commit asked for when one was pinned, never what the branch
     // moved to since.
     let tip = run.merging.as_deref().unwrap_or(&run.worktree.branch);
-    let sha = crate::merge::merge_into(repo, &scratch, tip, &base, &message)?;
+    let sha = match crate::merge::merge_into(repo, &scratch, tip, &base, &message) {
+        Ok(sha) => sha,
+        Err(NotMerged::Conflicts { files, .. }) => return conflicted(cx, run, &base, &files),
+        Err(NotMerged::Failed(err)) => return Err(err),
+    };
     cx.runner.update(cx.kernel, &run.id, |r| {
         r.landed = Some(sha.clone());
         r.landed_base = Some(before.clone());
@@ -239,6 +245,37 @@ pub(crate) fn merge_local(cx: &Ctx<'_>, run: &Run) -> Result<(), RpcError> {
         &format!("merged into {base} here as {}", short(&sha)),
     )?;
     cx.step(&run.id, &Step::Merged)?;
+    Ok(())
+}
+
+/// Its base moved on and the two conflict: nothing merged. That is a check
+/// it failed, so it waits to be sent back, and its agent is told which
+/// files and what to do; retrying or merging again would only meet the same
+/// conflict.
+fn conflicted(cx: &Ctx<'_>, run: &Run, base: &str, files: &[String]) -> Result<(), RpcError> {
+    let failed = Outcome {
+        name: "merge".to_owned(),
+        command: format!("git merge {base}"),
+        ok: false,
+        code: Some(1),
+        timed_out: false,
+        output: format!(
+            "`{base}` changed after this branch was cut, and both changed:\n{}\n\nMerge \
+             `{base}` into this branch, resolve the conflicts keeping what both sides meant, \
+             and commit.",
+            files.join("\n")
+        ),
+    };
+    crate::checked::report(cx, run, std::slice::from_ref(&failed), false)?;
+    let why = format!("not merged: {}", crate::merge::conflict_words(base, files));
+    cx.runner.update(cx.kernel, &run.id, |r| {
+        r.merging = None;
+        r.checks.retain(|c| c.name != failed.name);
+        r.checks.push(crate::checked::check(&failed));
+        r.reason = Some(why.clone());
+        Ok(())
+    })?;
+    cx.step(&run.id, &Step::Conflicted)?;
     Ok(())
 }
 

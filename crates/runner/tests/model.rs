@@ -107,6 +107,12 @@ fn a_finished_turn_is_checked_and_a_pass_opens_a_pull_request() {
         advance(&run(RunState::Checking, 0), &Step::NotOpened),
         (RunState::Ready, Action::Nothing)
     );
+    // A merge here that conflicts is a check that failed: sent back, not
+    // over.
+    assert_eq!(
+        advance(&run(RunState::Ready, 0), &Step::Conflicted),
+        (RunState::ChecksFailed, Action::Nothing)
+    );
     assert_eq!(
         advance(&run(RunState::PrOpen, 0), &Step::Merged),
         (RunState::Landed, Action::Close)

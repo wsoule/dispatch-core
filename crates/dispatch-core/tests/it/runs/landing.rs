@@ -509,3 +509,59 @@ fn a_merge_given_the_head_it_saw_lands_only_that_commit() {
     let tree = git(&repo.dir, &["ls-tree", "-r", "--name-only", "main"]);
     assert!(!tree.contains("src/b.txt"), "{tree}");
 }
+
+#[test]
+fn a_local_merge_that_conflicts_names_the_files_and_its_agent_can_fix_it() {
+    let repo = Repo::new("landing:\n  local: true\n");
+    let task = repo.task("Add a", &[]);
+    let script = json!({
+        "work": [{ "write": "src/a.txt", "content": "theirs\n" }, { "commit": "Add a" }],
+        // What an agent told of the conflict does: takes main's file in.
+        "when": [{ "contains": "Merge `main` into this branch", "steps": [
+            { "write": "src/a.txt", "content": "ours\n" }, { "commit": "Take main's a" },
+        ] }],
+        "echoPrompt": true,
+    });
+    let id = repo.start(&task, "claude", &script, &bypass());
+    repo.wait_state(&id, "ready");
+    std::fs::create_dir_all(repo.dir.join("src")).unwrap();
+    std::fs::write(repo.dir.join("src/a.txt"), "ours\n").unwrap();
+    git(&repo.dir, &["add", "-A"]);
+    git(&repo.dir, &["commit", "-q", "-m", "Someone else adds a"]);
+    let main = git(&repo.dir, &["rev-parse", "main"]);
+
+    repo.call("run.merge", &json!({ "run": id }));
+    let run = repo.wait_state(&id, "checks-failed");
+    assert_eq!(
+        run["reason"], "not merged: it conflicts with `main` in src/a.txt",
+        "{run}"
+    );
+    assert_eq!(
+        git(&repo.dir, &["rev-parse", "main"]),
+        main,
+        "main as it was"
+    );
+    let worktrees = git(&repo.dir, &["worktree", "list"]);
+    assert!(!worktrees.contains("land-"), "{worktrees}");
+    let items = repo.call("overseer.attention", &json!({}))["items"].clone();
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["item"] == id && i["choices"] == json!(["send-back", "dismiss"])),
+        "{items}"
+    );
+
+    // Sent back, the agent is told which file and what to do, and the run
+    // lands.
+    repo.call(
+        "run.sendBack",
+        &json!({ "run": id, "why": "resolve the conflict" }),
+    );
+    repo.wait_state(&id, "ready");
+    let log = repo.log_text(&id);
+    assert!(log.contains("both changed:\nsrc/a.txt"), "{log}");
+    repo.call("run.merge", &json!({ "run": id }));
+    repo.wait_state(&id, "landed");
+}

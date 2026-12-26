@@ -533,6 +533,8 @@ pub enum Step {
     Opened,
     /// No pull request could be opened.
     NotOpened,
+    /// Merging into its base here met a conflict; nothing merged.
+    Conflicted,
     /// It merged: its pull request on GitHub, or into its base here.
     Merged,
     /// Its pull request closed without merging.
@@ -633,7 +635,8 @@ pub fn advance(run: &Run, step: &Step) -> (RunState, Action) {
             (S::Failed, Action::Release { why })
         }
         (S::Checking, Step::Checked { ok: false, .. })
-        | (S::Browsing, Step::Browsed { ok: false, .. }) => (S::ChecksFailed, Action::Nothing),
+        | (S::Browsing, Step::Browsed { ok: false, .. })
+        | (S::Ready, Step::Conflicted) => (S::ChecksFailed, Action::Nothing),
         (
             S::Checking,
             Step::Checked {
